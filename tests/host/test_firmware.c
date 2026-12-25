@@ -585,10 +585,10 @@ static void test_pair_tx(void)
   CHECK_EQ(g_velux_nvm.blind_valid, 1);
   CHECK_EQ(g_velux_nvm.blind_seq, 2);
   CHECK_EQ(g_tx_n, 3 * 36 + 3 * 135);
-  // Blind uses 00 7f broadcast class in TX frame
+  // Blind registers with the Pair-pinhole destination 02 bf (not the gear 00 7f)
   CHECK_EQ(g_tx[8].len, 35);
-  CHECK_EQ(g_tx[8].data[1 + 6], 0x00);
-  CHECK_EQ(g_tx[8].data[1 + 7], 0x7f);
+  CHECK_EQ(g_tx[8].data[1 + 6], 0x02);
+  CHECK_EQ(g_tx[8].data[1 + 7], 0xbf);
 
   cli(2, "pair_tx", "skylight");
   CHECK_EQ(g_velux_nvm.sky_valid, 1);
@@ -923,6 +923,92 @@ static void test_cli(void)
   CHECK_OUT("\"device\":\"skylight\"");
 }
 
+
+// =============================================================================
+// Tests: full-burst sniffer
+// =============================================================================
+static void test_sniff(void)
+{
+  g_test = "sniff";
+  fresh_device();
+  cli(2, "set_transfer_key", TEST_TK_HEX);
+
+  out_clear();
+  cli(2, "sniff", "2450");
+  CHECK(g_sniff_mode);
+  CHECK_EQ(g_sniff_channel, 5);
+  CHECK_EQ(channel, 5);
+  CHECK_OUT("\"event\":\"velux_sniff_armed\",\"channel\":5,\"mhz\":2450");
+
+  // A countdown 3,2,1,0 then a key-transfer frame, at two different phases
+  uint8_t key[34];
+  make_key_transfer_frame_dev(0, key, PAIR_ADDR, PAIR_MASTER, 0x05d3);
+  for (int c = 3; c >= 0; c--) {
+    uint8_t b[5] = { 0x00, 0x00, (uint8_t)c, 0, 0 };
+    append_crc(b, 5);
+    stream_add_frame(b, 5, 3, 20);
+  }
+  stream_add_frame(key, 34, 6, 30);
+  stream_commit();
+  out_clear();
+  run_loop(1200000);
+
+  CHECK_OUT("--- SNIFF BURST #1 (ch=5 / 2450 MHz");
+  CHECK_OUT("BCN ");
+  CHECK_OUT("cnt 3 -> 0  (4 seen)");
+  CHECK_OUT("[KEY-XFER cmd=30 tail=0101 seq=05d3]");
+  CHECK_OUT("src=123456");
+  CHECK_OUT("--- SNIFF END ---");
+
+  // Passive: no pairing, no NVM change
+  CHECK_EQ(g_velux_nvm.blind_valid, 0);
+  CHECK_EQ(g_velux_nvm.sky_valid, 0);
+  CHECK(!strstr(g_out, "velux_paired"));
+
+  // Bad channel rejected; stop restores channel 0
+  out_clear();
+  cli(2, "sniff", "7");
+  CHECK_OUT("velux_error");
+  out_clear();
+  cli(2, "sniff", "stop");
+  CHECK(!g_sniff_mode);
+  CHECK_EQ(channel, 0);
+  CHECK_OUT("velux_sniff_stopped");
+}
+
+static void test_pair_tx_dst_override(void)
+{
+  g_test = "pair_tx_dst";
+  fresh_device();
+  cli(2, "set_transfer_key", TEST_TK_HEX);
+  g_tx_n = 0;
+  cli(4, "pair_tx", "blind", "new", "dst=007f");
+  int found = 0;
+  for (int i = 0; i < g_tx_n; i++) {
+    if (g_tx[i].len == 35 && g_tx[i].data[0] == 0x22) {
+      CHECK_EQ(g_tx[i].data[1 + 6], 0x00);
+      CHECK_EQ(g_tx[i].data[1 + 7], 0x7f);
+      CHECK_EQ(kermit_crc16(&g_tx[i].data[1], 34), 0);
+      found++;
+    }
+  }
+  CHECK(found > 0);
+  CHECK_EQ(g_pair_tx_dst_override, 0);   // one-shot
+
+  // Without dst= the blind default (02 bf) is back
+  g_tx_n = 0;
+  cli(2, "pair_tx", "blind");
+  for (int i = 0; i < g_tx_n; i++) {
+    if (g_tx[i].len == 35 && g_tx[i].data[0] == 0x22) {
+      CHECK_EQ(g_tx[i].data[1 + 6], 0x02);
+      CHECK_EQ(g_tx[i].data[1 + 7], 0xbf);
+    }
+  }
+  out_clear();
+  cli(3, "pair_tx", "blind", "dst=zz");
+  CHECK_OUT("velux_error");
+}
+
 // =============================================================================
 int main(void)
 {
@@ -943,6 +1029,8 @@ int main(void)
   test_transfer_key_change();
   test_reset_nvm();
   test_cli();
+  test_sniff();
+  test_pair_tx_dst_override();
 
   printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures ? 1 : 0;
