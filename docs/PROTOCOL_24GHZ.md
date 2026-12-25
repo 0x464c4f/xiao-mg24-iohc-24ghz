@@ -109,5 +109,8 @@ When the recessed **PAIR / Config** button on the back of a `KLI 311` or `KLI 31
 Byte:  00 01 02 03  04    05 06 07    08 09 10  11  12..27             28 29  30 31    32 33
 Hex:   01 69 6f fc  [CB2] 00 [BCAST]  [SRC_3B]  30  [16B_ENC_KEY]      01 01  [SEQ_N]  [CRC16]
 ```
-- `00 [BCAST]`: Actuator type broadcast class (`00 00 7f` for Solar Blind / `KLI 312`; `00 01 3f` for Solar Skylight / `KLI 311`).
+- `00 [BCAST]`: Destination. The same remote uses a different destination depending on which rear pinhole is pressed:
+  - **Gear (config) pinhole:** the actuator class (`00 00 7f` for Solar Blind / `KLI 312`; `00 01 3f` observed for Solar Skylight / `KLI 311`). Sent by an already-paired remote, it opens the motor's 10-minute learn window (the motor jogs).
+  - **Pair (rectangles) pinhole:** `00 02 bf` on a `KLI 312`. This is the "register me" frame a *new* controller sends during the learn window. A motor in its learn window ignores a `00 7f` key transfer from an unknown controller, so `velux pair_tx blind` sends `02 bf`. The `KLI 311` value is not yet known.
+- Motors keep a separate rolling counter per controller address and ignore frames whose counter is not ahead of the last one accepted from that address. A cloned identity therefore shares one counter between the dongle and the physical remote; a `pair_tx` identity does not.
 - The 16-byte Master Key is symmetrically wrapped/unwrapped on-chip (`iohc_crypt_1w_key` in [`firmware/app.c`](../firmware/app.c)) by repeating the 3-byte source address `SRC_3B` five times plus `SRC_3B[0]` to form a 16-byte IV, encrypting that IV with AES-128-ECB under the 1-Way system transfer key, and XORing the resulting 16-byte keystream with the key payload (`velux pair` decrypts an incoming frame; `velux pair_tx` encrypts the generated key before transmitting).

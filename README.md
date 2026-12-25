@@ -31,8 +31,8 @@ This project turns a single **~\$10 Seeed Studio XIAO MG24** (`Silicon Labs EFR3
   - Runs directly on the `EFR32MG24B220F1536IM48` on a Seeed Studio XIAO MG24.
   - Performs AES-128 ECB encryption, 1-Way `io-homecontrol` MAC generation, software CRC-16/KERMIT (`0x8408` reflected), and microsecond-accurate `1000.0 µs` LPM wake-up beacon trains (`147 ms` LPM + `47 ms` Non-LPM) across all three 2.4 GHz channels (`2425 / 2450 / 2475 MHz`).
 - **Two Flexible Pairing Modes (`pair` & `pair_tx`):**
-  - **Clone an existing 1-Way remote (`velux pair <blind|skylight>`):** Press the recessed **PAIR** button on the back of your `KLI 311` / `KLI 312` remote for 1 second. The XIAO MG24 captures the `34-byte` (`0x30`) key-transfer broadcast over the air, unwraps the device's 16-byte Master Key on-chip, learns its 3-byte source address and rolling counter, and saves everything to internal Flash NVM so **your physical wall switches continue working alongside Home Assistant**.
-  - **Pair directly to the motor with no remote needed (`velux pair_tx <blind|skylight>`):** Put the skylight/blind motor into pairing mode (via the physical **RESET / PAIR** button on the motor or via a `KLR 200` touchscreen's *New product / Copy control* menu) and run `pair_tx`. The XIAO MG24 generates a fresh random virtual remote address and AES-128 key on-chip and broadcasts the `34-byte` (`0x30`) key-transfer burst directly to the motor.
+  - **Clone an existing 1-Way remote (`velux pair <blind|skylight>`):** Press the recessed **PAIR** button on the back of your `KLI 311` / `KLI 312` remote for 1 second. The XIAO MG24 captures the `34-byte` (`0x30`) key-transfer broadcast over the air, unwraps the device's 16-byte Master Key on-chip, learns its 3-byte source address and rolling counter, and saves everything to internal Flash NVM. *Caveat:* the dongle then shares the remote's identity **and rolling counter**, and the motor ignores any frame whose counter isn't ahead of the last one it accepted. The dongle follows the remote's presses, but the remote cannot follow the dongle, so after `N` Home Assistant commands the physical remote needs roughly `2N` presses before it responds again. Use `pair_tx` if you want to keep using the physical remote.
+  - **Register as an independent controller (`velux pair_tx <blind|skylight>`, recommended):** Open the motor's learn window (gear pinhole on an existing remote, the motor's **RESET / PAIR** button, or a `KLR 200`'s *New product / Copy control* menu) and run `pair_tx`. The dongle gets its own address and counter, so it and your physical remote never get each other out of sync. The XIAO MG24 generates a fresh random virtual remote address and AES-128 key on-chip and broadcasts the `34-byte` (`0x30`) key-transfer burst directly to the motor.
 - **Wear-Leveled Internal Flash Persistence (`0x0817C000`):**
   - Paired keys, device addresses, rolling sequence numbers, and last-known `0–100%` positions survive power loss and reboots using a 127-slot wear-leveled log in internal Flash.
 - **Zero-Dependency Home Assistant Bridge ([`homeassistant/velux_ha_ctl.py`](homeassistant/velux_ha_ctl.py)):**
@@ -80,7 +80,7 @@ This project turns a single **~\$10 Seeed Studio XIAO MG24** (`Silicon Labs EFR3
 To keep this repository 100% free of third-party cryptographic keys, a newly flashed XIAO MG24 starts with blank NVM slots. You only need to configure the transfer key and pair your remotes **once**—everything is saved permanently to the MG24's internal Flash (`0x0817C000`).
 
 ### 2.1. Set the 1-Way System Transfer Key (One-Time Setup)
-When a 1-Way `io-homecontrol` remote (`KLI 311` / `KLI 312`) broadcasts its device key via the rear **PAIR** button (`Command 0x30`), the key is XOR-encrypted with `AES-128-ECB(transfer_key, addr_iv)`. The 16-byte 1-Way transfer key is publicly documented in community projects such as [`rspaargaren/iohomecontrol`](https://github.com/rspaargaren/iohomecontrol).
+When a 1-Way `io-homecontrol` remote (`KLI 311` / `KLI 312`) broadcasts its device key via the rear **PAIR** button (`Command 0x30`), the key is XOR-encrypted with `AES-128-ECB(transfer_key, addr_iv)`. The 16-byte 1-Way transfer key is not included here, but it is publicly documented, for example in the [openHAB io-homecontrol thread](https://community.openhab.org/t/io-homecontrol-velux-somethings-in-the-bush/11413/265) (it is the same hard-coded key on every device).
 
 Run the following command once using [`velux_ha_ctl.py`](homeassistant/velux_ha_ctl.py) (or type `velux set_transfer_key <32-hex-chars>` in any `115200 8N1` serial terminal):
 
@@ -98,7 +98,10 @@ python3 homeassistant/velux_ha_ctl.py set_transfer_key <32-HEX-CHARS-FROM-IOHOME
 
 You can pair either by **cloning an existing 1-Way remote** (`pair`) or **pairing the XIAO MG24 directly to the motor with no remote needed** (`pair_tx`).
 
-#### Option A: Clone Your Existing `KLI 310 / 311 / 312` Wall Switch (`pair`, Keeps Wall Switch Working)
+> **`blind` vs `skylight` means the remote class, not what moves.** `blind` = `KLI 312` (solar blind/shade class), `skylight` = `KLI 311` (window opener). A solar shade on a *fixed* skylight is a `blind`.
+
+#### Option A: Clone Your Existing `KLI 310 / 311 / 312` Wall Switch (`pair`)
+*Shares the remote's rolling counter: after the dongle sends commands, the physical remote needs extra presses to catch up (see Key Features). Prefer Option B if you'll keep using the remote.*
 1. Put the XIAO MG24 into pairing listen mode for `blind` or `skylight`:
    ```bash
    python3 homeassistant/velux_ha_ctl.py pair skylight
@@ -115,10 +118,11 @@ You can pair either by **cloning an existing 1-Way remote** (`pair`) or **pairin
    ```
 4. Repeat for your blind (`python3 homeassistant/velux_ha_ctl.py pair blind`).
 
-#### Option B: Pair Directly to the Skylight / Blind Motor — No Remote Needed (`pair_tx`)
-Use this if you don't have a `KLI 310 / 311 / 312` wall switch, or if you use a `KLR 200` touchscreen controller and want to add the XIAO MG24 as a new virtual 1-Way remote without disturbing your `KLR 200`:
+#### Option B: Register the XIAO MG24 as an Independent Controller (`pair_tx`, Recommended)
+The dongle becomes a separate virtual 1-Way remote with its own address and rolling counter, so your existing remote (or `KLR 200`) keeps working without ever falling out of sync.
 
 1. Put the motor into its **10-minute pairing window**:
+   - **With an existing `KLI` remote (keeps it working, recommended):** Press the **gear** pinhole on the back of the already-paired remote for ~1 second. The motor jogs and keeps jogging while its learn window is open. This is Velux's own "add a second remote" procedure; `pair_tx` plays the role of the new remote's **Pair** pinhole.
    - **No remote / `KLI` available:** Press and hold the physical **RESET / PAIR** button on the skylight or blind motor for **~10 seconds** until the motor performs a brief back-and-forth movement ("jog"). *(Note: holding the physical motor reset button clears existing controller pairings stored inside that motor).*
    - **With a `KLR 200` touchscreen (keeps `KLR 200` working):** Go to **Settings → New product → Copy / Add control** on the `KLR 200` to put the motor into pairing listen mode.
 2. Run `pair_tx` on the XIAO MG24 within the motor's pairing window:
@@ -128,7 +132,9 @@ Use this if you don't have a `KLI 310 / 311 / 312` wall switch, or if you use a 
    python3 homeassistant/velux_ha_ctl.py pair_tx blind
    ```
    The XIAO MG24 generates a random 3-byte address and 16-byte AES-128 key on-chip (using hardware RF entropy), saves them to Flash NVM, and broadcasts the `34-byte` (`0x30`) key-transfer burst across `2425 / 2450 / 2475 MHz`, printing `{"event":"velux_paired",...,"action":"pair_tx"}`.
-   *(Repeating `pair_tx` reuses the saved identity so you can group additional motors or retry safely; append `new` — `pair_tx skylight new` — to force generating a brand-new address and key.)*
+   *(Repeating `pair_tx` reuses the saved identity so you can group additional motors or retry safely; append `new` — `pair_tx skylight new` — to force generating a brand-new address and key. If the slot currently holds a **cloned** remote from Option A, you must use `new`, or `pair_tx` will re-send the remote's own identity.)*
+
+   > **Why the destination matters:** a KLI remote sends the same `0x30` key-transfer frame from both rear pinholes, but to different destinations: the **gear** pinhole to `00 7f` ("I'm a known remote, open the learn window") and the **Pair** pinhole to `02 bf` ("register me"). A motor in its learn window ignores a `00 7f` frame from an unknown controller. `pair_tx blind` therefore sends `02 bf` (verified on a `KLI 312` + FS solar blind). The `KLI 311` skylight value hasn't been captured yet, so `pair_tx skylight` still sends `01 3f`; if it doesn't register, capture your remote's **Pair** press with `velux sniff` and pass the destination you see with `pair_tx skylight dst=<hhhh>`, then please report it.
 3. *(Tip for freshly factory-reset motors:)* Send a `stop` or `close` command right after `pair_tx` to confirm registration, then run a full `open` and `close` cycle so the motor calibrates its end-stops.
 
 ### 2.3. Test Controlling Your Skylight & Blind
@@ -182,11 +188,15 @@ It creates:
 | :--- | :--- |
 | `cover.velux_solar_blind` | Open / close / stop + 0–100 % position slider |
 | `cover.velux_solar_skylight` | Open / close / stop + 0–100 % position slider |
-| `sensor.velux_blind_position`, `sensor.velux_skylight_position` | Last known position reported by the XIAO MG24 (also updated when you use the wall switch) |
+| `sensor.velux_blind_position`, `sensor.velux_skylight_position` | Last known position reported by the XIAO MG24 (also updated when you use the wall switch, but only for a cloned identity from `pair`; a `pair_tx` identity can't see the remote's presses) |
 
 The covers are [template covers](https://www.home-assistant.io/integrations/template/) that call `velux_ha_ctl.py` via `shell_command`, because the `command_line` cover integration has no position support. `velux_ha_ctl.py` locks the serial port, so overlapping commands from automations are queued instead of colliding.
 
 ---
+
+## Diagnosing Pairing or Unknown Devices with `velux sniff`
+
+`velux sniff` captures an entire transmission (all sub-bursts, ~2 s of buffer) on one channel without acting on it, then prints one line per frame with its time offset. Because it listens on a single channel, repeat a capture on `2425`, `2450` and `2475` to see the whole schedule. Typical use: run `velux sniff`, press a button (or a rear pinhole) on your real remote, and compare the decoded frames with what the dongle sends. This is how the `02 bf` registration destination was found.
 
 ## Serial CLI Reference (`115200 8N1`)
 
@@ -198,8 +208,10 @@ You can also interact with the XIAO MG24 directly over any serial terminal (`scr
 | `velux set_transfer_key <32-hex>` | Save the 16-byte 1-Way transfer key to Flash NVM (`0x0817FFC0`) |
 | `velux pair blind` | Arm over-the-air pairing for `blind` (press rear PAIR button on remote) |
 | `velux pair skylight` | Arm over-the-air pairing for `skylight` (press rear PAIR button on remote) |
-| `velux pair_tx <blind\|skylight> [new]` | Pair directly to motor in pairing mode as a virtual remote (pass `new` to regenerate ID/key) |
+| `velux pair_tx <blind\|skylight> [new] [dst=hhhh]` | Register as a new controller while the motor's learn window is open (`new` regenerates ID/key; `dst=` overrides the key-transfer destination for this one transmission) |
 | `velux stop_pair` | Cancel pairing mode |
+| `velux sniff [0\|5\|10\|2425\|2450\|2475]` | Passive full-burst capture on one channel: one timestamped, decoded report per transmission (beacon runs folded, frames labelled `KEY-XFER` / `STAGE1` / `STAGE2`). Never pairs or writes flash |
+| `velux sniff stop` | End sniffing and return to normal background RX |
 | `velux <blind\|skylight> open` | Open (`0x00` / HA `100%`) |
 | `velux <blind\|skylight> close` | Close (`0xC8` / HA `0%`) |
 | `velux <blind\|skylight> stop` | Stop (`0xD2`) |
